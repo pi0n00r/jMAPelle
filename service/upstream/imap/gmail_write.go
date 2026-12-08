@@ -19,6 +19,7 @@ import (
 	"github.com/pi0n00r/jmapelle/model"
 	"github.com/pi0n00r/jmapelle/pkg/imapc"
 	"github.com/pi0n00r/jmapelle/service/mailindex"
+	"github.com/pi0n00r/jmapelle/service/upstream"
 )
 
 // Gmail writes. Mailbox changes map to labels: adding a label mailbox is
@@ -705,24 +706,16 @@ func (g *Gmail) Append(ctx context.Context, mailboxID string, raw []byte, keywor
 	return id, states, err
 }
 
-// appendedMsgID reads the X-GM-MSGID of a message just appended to folder:
-// by its APPENDUID UID there, else by its Message-ID header.
-func appendedMsgID(ctx context.Context, c *imapc.Client, folder string, au *imapc.AppendUID, raw []byte) (string, error) {
+// appendedMsgID reads the X-GM-MSGID of a message whose APPENDUID proves its
+// exact destination UID. Message-ID alone cannot identify duplicate messages.
+func appendedMsgID(ctx context.Context, c *imapc.Client, folder string, au *imapc.AppendUID, _ []byte) (string, error) {
+	if au == nil {
+		return "", &upstream.Error{Kind: upstream.KindUnreachable, Op: "append", Err: errors.New("APPEND committed without APPENDUID; sync before retry")}
+	}
 	if _, err := c.Select(ctx, folder, imapc.SelectOptions{ReadOnly: true}); err != nil {
 		return "", err
 	}
-	set := ""
-	if au != nil {
-		set = strconv.FormatUint(uint64(au.UID), 10)
-	} else if mid := firstID(headerValue(raw, "Message-Id")); mid != "" {
-		uids, err := c.SearchUIDs(ctx, imapc.Atom("HEADER"), imapc.Atom("Message-ID"), "<"+mid+">")
-		if err != nil || len(uids) == 0 {
-			return "", rejected("append", fmt.Errorf("appended message not found in %s", folder))
-		}
-		set = strconv.FormatUint(uint64(uids[len(uids)-1]), 10)
-	} else {
-		return "", rejected("append", errors.New("no APPENDUID and no Message-ID"))
-	}
+	set := strconv.FormatUint(uint64(au.UID), 10)
 	var msgID string
 	err := c.Fetch(ctx, set, []string{"UID", "X-GM-MSGID"}, imapc.FetchOptions{UID: true}, func(m *imapc.Message) {
 		if k := gmKey(m, "X-GM-MSGID"); k != "" {

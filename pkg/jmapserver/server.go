@@ -115,6 +115,7 @@ func New(opts Options) (*Server, error) {
 		upl:     newUserLimiter(MaxConcurrentUpload),
 	}
 	s.Register("Core/echo", CoreCapability, echo)
+	s.Register("Blob/copy", CoreCapability, s.blobCopy)
 	return s, nil
 }
 

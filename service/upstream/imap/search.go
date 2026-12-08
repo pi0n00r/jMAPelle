@@ -38,7 +38,8 @@ func (u *Upstream) Search(ctx context.Context, mailboxID string, q upstream.Sear
 		criteria = append([]any{imapc.Atom("CHARSET"), imapc.Atom("UTF-8")}, criteria...)
 	}
 	var uids imapc.UIDSet
-	err = u.withConn(ctx, func(c *imapc.Client) error {
+	err = u.withConnRead(ctx, func(c *imapc.Client) error {
+		uids = nil // discard any partial SEARCH result before a safe retry
 		if sel := c.Selected(); sel == nil || sel.Name != m.Name {
 			if _, err := c.Select(ctx, m.Name, imapc.SelectOptions{ReadOnly: true}); err != nil {
 				return err

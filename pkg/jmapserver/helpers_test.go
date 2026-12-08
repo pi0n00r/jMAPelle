@@ -150,6 +150,7 @@ func (e *env) client(user string) *jmap.Client {
 func (e *env) post(body string) (int, string, []byte) {
 	e.t.Helper()
 	req, _ := http.NewRequest("POST", e.ts.URL+"/jmap/api", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth("alice", "pwalice")
 	return e.do(req)
 }

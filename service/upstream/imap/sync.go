@@ -30,7 +30,9 @@ func (u *Upstream) Sync(ctx context.Context, req upstream.SyncRequest) (map[stri
 	u.op.Lock()
 	defer u.op.Unlock()
 	r := &round{u: u, req: req, now: u.opts.Now(), states: map[string]string{}}
-	err := u.withConn(ctx, func(c *imapc.Client) error {
+	// Sync does not issue mutating IMAP commands. A stale pooled connection
+	// may be replaced once; the local index round is reconciled on retry.
+	err := u.withConnRead(ctx, func(c *imapc.Client) error {
 		r.c = c
 		return r.run(ctx)
 	})
@@ -416,31 +418,9 @@ func (r *round) reconcileMailboxes(ctx context.Context, entries []*imapc.ListEnt
 			gone = append(gone, &existing[i])
 		}
 	}
-	// Rename without MAILBOXID: a gone folder and a new one with the same UIDVALIDITY.
-	for i := range list {
-		p := &list[i]
-		if !p.new || len(gone) == 0 || noSelect(p.e) {
-			continue
-		}
-		st := r.statuses[p.e.Name]
-		if st == nil {
-			s, err := r.c.Status(ctx, p.e.Name)
-			if err != nil {
-				if isOperational(err) {
-					continue
-				}
-				return err
-			}
-			st, r.statuses[p.e.Name] = s, s
-		}
-		for j, g := range gone {
-			if g.UIDValidity != 0 && g.UIDValidity == st.UIDValidity {
-				p.row, p.new = g, false
-				gone = slices.Delete(gone, j, j+1)
-				break
-			}
-		}
-	}
+	// A matching UIDVALIDITY is not a mailbox identity. An external rename
+	// without MAILBOXID is disappearance plus creation until its owner proves
+	// continuity; otherwise two unrelated folders can inherit one JMAP id.
 	return r.write(func(tx *mailindex.Tx) error {
 		ids := map[string]string{} // name → id, for parents
 		for i := range list {
@@ -471,7 +451,9 @@ func (r *round) reconcileMailboxes(ctx context.Context, entries []*imapc.ListEnt
 				m.Hidden = role == "all"
 			}
 			m.ParentID = ids[parentName(p.e.Name, p.e.Delimiter)]
-			m.SortOrder = sortOrder(role)
+			if !m.SortOrderSet {
+				m.SortOrder = sortOrder(role)
+			}
 			attrs, _ := json.Marshal(p.e.Attrs)
 			m.Attrs = string(attrs)
 			if st := r.statuses[p.e.Name]; st != nil && st.MailboxID != "" {
