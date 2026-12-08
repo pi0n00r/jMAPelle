@@ -21,6 +21,7 @@ type SetError struct {
 	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
 	Properties  []string `json:"properties,omitempty"`
+	ExistingID  string   `json:"existingId,omitempty"`
 }
 
 func setErr(typ, desc string, props ...string) *SetError {

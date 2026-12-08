@@ -257,9 +257,19 @@ func (u *Upstream) serverCaps() serverCaps {
 	return u.caps
 }
 
-// withConn runs fn on a work connection. A reused connection that turns out dead
-// (the server timed it out) is replaced once.
+// withConn runs an operation once. A lost response after a mutating IMAP command
+// cannot prove whether the server committed it, so callers must never replay fn.
 func (u *Upstream) withConn(ctx context.Context, fn func(*imapc.Client) error) error {
+	return u.withConnMode(ctx, false, fn)
+}
+
+// withConnRead may replace a dead pooled connection once for a pure read. The
+// caller must discard any partial result before its callback is retried.
+func (u *Upstream) withConnRead(ctx context.Context, fn func(*imapc.Client) error) error {
+	return u.withConnMode(ctx, true, fn)
+}
+
+func (u *Upstream) withConnMode(ctx context.Context, retryRead bool, fn func(*imapc.Client) error) error {
 	for attempt := 0; ; attempt++ {
 		c, reused, release, err := u.pool.get(ctx)
 		if err != nil {
@@ -268,7 +278,7 @@ func (u *Upstream) withConn(ctx context.Context, fn func(*imapc.Client) error) e
 		err = fn(c)
 		broken := err != nil && !isOperational(err)
 		release(broken)
-		if broken && reused && attempt == 0 && ctx.Err() == nil && isConnLoss(err) {
+		if retryRead && broken && reused && attempt == 0 && ctx.Err() == nil && isConnLoss(err) {
 			continue
 		}
 		if err != nil {

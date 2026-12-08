@@ -265,7 +265,10 @@ func (u *Upstream) reconcileLabels(tx *mailindex.Tx, entries []*imapc.ListEntry,
 			}
 		}
 		before := *row
-		row.Name, row.Delimiter, row.Role, row.ParentID, row.Attrs, row.SortOrder = w.e.Name, w.e.Delimiter, w.k.role, parent, string(attrs), sortOrder(w.k.role)
+		row.Name, row.Delimiter, row.Role, row.ParentID, row.Attrs = w.e.Name, w.e.Delimiter, w.k.role, parent, string(attrs)
+		if !row.SortOrderSet {
+			row.SortOrder = sortOrder(w.k.role)
+		}
 		if before != *row {
 			visible := before.Name != row.Name || before.ParentID != row.ParentID || before.Role != row.Role
 			if err := tx.UpdateMailbox(row, visible); err != nil {

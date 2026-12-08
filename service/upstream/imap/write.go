@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"strings"
 	"time"
 
@@ -218,36 +219,40 @@ func (u *Upstream) moveLocked(ctx context.Context, c *imapc.Client, states map[s
 	return nil
 }
 
-// rebindOrResync records a move. With COPYUID every email is rebound to its new
-// UID; without it the source loses the UIDs and the destination is synced, which
-// matches the moved messages to their old ids.
+// rebindOrResync records a gateway-owned move only when COPYUID proves each
+// destination UID. A missing mapping leaves the outcome unresolved; the next
+// sync may report disappearance and creation but must not guess continuity.
 func (u *Upstream) rebindOrResync(ctx context.Context, c *imapc.Client, states map[string]string, list []placed, src, dest *model.IndexMailbox, cu *imapc.CopyUID) error {
-	if cu != nil && cu.UIDValidity == dest.UIDValidity {
-		mapping := cu.Map()
-		keys, err := u.movedKeys(ctx, c, dest, list, mapping)
-		if err != nil {
-			return err
-		}
-		return u.commit(states, func(tx *mailindex.Tx) error {
-			for _, p := range list {
-				if to, ok := mapping[p.uid]; ok {
-					if err := tx.Rebind(p.emailID, src.ID, p.uid, dest.ID, to); err != nil {
-						return err
-					}
-					if key, ok := keys[to]; ok {
-						if err := tx.UpdateUpstreamID(p.emailID, key); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			return nil
-		})
+	if cu == nil || cu.UIDValidity == 0 || cu.UIDValidity != dest.UIDValidity {
+		return &upstream.Error{Kind: upstream.KindUnreachable, Op: "move", Err: errors.New("MOVE committed without a verifiable COPYUID mapping; sync before retry")}
 	}
-	if err := u.commit(states, func(tx *mailindex.Tx) error { return tx.Detach(src.ID, uidsOf(list)) }); err != nil {
+	mapping := cu.Map()
+	for _, p := range list {
+		if mapping[p.uid] == 0 {
+			return &upstream.Error{Kind: upstream.KindUnreachable, Op: "move", Err: errors.New("MOVE returned an incomplete COPYUID mapping; sync before retry")}
+		}
+	}
+	keys, keyErr := u.movedKeys(ctx, c, dest, list, mapping)
+	if errors.Is(keyErr, errStaleUIDs) {
+		return keyErr
+	}
+	// COPYUID establishes the JMAP identity even if a subsequent metadata
+	// FETCH fails. Clear the stale source X-GUID until a later sync refreshes it.
+	if err := u.commit(states, func(tx *mailindex.Tx) error {
+		for _, p := range list {
+			to := mapping[p.uid]
+			if err := tx.Rebind(p.emailID, src.ID, p.uid, dest.ID, to); err != nil {
+				return err
+			}
+			if err := tx.UpdateUpstreamID(p.emailID, keys[to]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	return u.resync(ctx, c, states, dest.Name, src.Name)
+	return keyErr
 }
 
 // movedKeys refreshes stable server identities that can change when an IMAP
@@ -408,6 +413,9 @@ func (u *Upstream) Append(ctx context.Context, mailboxID string, raw []byte, key
 	if err != nil {
 		return "", nil, err
 	}
+	if !u.serverCaps().uidplus {
+		return "", nil, rejected("append", errors.New("UIDPLUS is required to bind a new JMAP Email ID"))
+	}
 	var id string
 	states, err := u.writeOp(ctx, func(c *imapc.Client, states map[string]string) error {
 		au, err := c.Append(ctx, m.Name, flagsOf(keywords), receivedAt, raw)
@@ -419,19 +427,9 @@ func (u *Upstream) Append(ctx context.Context, mailboxID string, raw []byte, key
 			id = ids[au.UID]
 			return err
 		}
-		// No APPENDUID: sync the folder, then find the message by its Message-ID.
-		if err := u.resync(ctx, c, states, m.Name); err != nil {
-			return err
-		}
-		msgID := firstID(headerValue(raw, "Message-Id"))
-		if msgID == "" {
-			return nil
-		}
-		var e model.IndexEmail
-		err = u.idx.DB().Table("emails").Select("emails.id").Joins("JOIN memberships ms ON ms.email_id = emails.id").
-			Where("ms.mailbox_id = ? AND emails.message_id = ?", m.ID, msgID).Order("ms.uid DESC").Limit(1).Scan(&e).Error
-		id = e.ID
-		return err
+		// The server may have committed the APPEND. Message-ID is not unique,
+		// so an ambiguous response cannot be paired with a JMAP Email ID.
+		return &upstream.Error{Kind: upstream.KindUnreachable, Op: "append", Err: errors.New("APPEND committed without APPENDUID; sync before retry")}
 	})
 	return id, states, err
 }
@@ -621,37 +619,51 @@ func (u *Upstream) FetchRaw(ctx context.Context, emailID string, w io.Writer) er
 	return u.FetchSection(ctx, emailID, "", w)
 }
 
-// FetchSection streams BODY.PEEK[section] of an email; it does not take the op
-// lock, so reading never waits for a sync round.
+// FetchSection reads a single indexed mailbox/UID/UIDVALIDITY snapshot, then
+// checks the selected server mailbox before fetching. Each attempt writes to a
+// private temporary file; only a complete response is published to the caller.
 func (u *Upstream) FetchSection(ctx context.Context, emailID, section string, w io.Writer) error {
-	var ms model.IndexMembership
-	err := u.idx.DB().Table("memberships m").Select("m.*").Joins("JOIN mailboxes b ON b.id = m.mailbox_id").
-		Where("m.email_id = ? AND b.virtual = ?", emailID, false).Limit(1).Scan(&ms).Error
-	if err != nil || ms.EmailID == "" {
-		return rejected("fetch", fmt.Errorf("%w: email %s", ErrNotFound, emailID))
+	var place struct {
+		EmailID     string
+		UID         uint32
+		Name        string
+		UIDValidity uint32
 	}
-	m, err := u.mailbox(ms.MailboxID)
+	err := u.idx.DB().Table("memberships AS m").
+		Select("m.email_id, m.uid, b.name, b.uid_validity").
+		Joins("JOIN mailboxes AS b ON b.id = m.mailbox_id").
+		Where("m.email_id = ? AND b.virtual = ?", emailID, false).
+		Limit(1).Scan(&place).Error
 	if err != nil {
 		return err
 	}
-	return u.withConn(ctx, func(c *imapc.Client) error {
-		reused := true
-		if sel := c.Selected(); sel == nil || sel.Name != m.Name {
-			if _, err := c.Select(ctx, m.Name, imapc.SelectOptions{ReadOnly: true}); err != nil {
-				return err
-			}
-			reused = false
+	if place.EmailID == "" {
+		return rejected("fetch", fmt.Errorf("%w: email %s", ErrNotFound, emailID))
+	}
+	if place.UIDValidity == 0 {
+		return &upstream.Error{Kind: upstream.KindUnreachable, Op: "fetch", Err: errStaleUIDs}
+	}
+	stage, err := os.CreateTemp("", "jmapelle-fetch-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(stage.Name())
+	defer stage.Close()
+	err = u.withConnRead(ctx, func(c *imapc.Client) error {
+		if err := stage.Truncate(0); err != nil {
+			return err
 		}
-		found, err := c.FetchBody(ctx, ms.UID, section, w)
-		if err == nil && !found && reused {
-			// A pooled connection that had the folder selected before another
-			// connection appended to it has not been told of the new UID yet, and
-			// a UID FETCH beyond what the session knows answers nothing (Gmail):
-			// NOOP brings the EXISTS, then the message is there.
-			if err = c.Noop(ctx); err == nil {
-				found, err = c.FetchBody(ctx, ms.UID, section, w)
-			}
+		if _, err := stage.Seek(0, io.SeekStart); err != nil {
+			return err
 		}
+		sel, err := c.Select(ctx, place.Name, imapc.SelectOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		if sel.UIDValidity != place.UIDValidity {
+			return &upstream.Error{Kind: upstream.KindUnreachable, Op: "fetch", Err: errStaleUIDs}
+		}
+		found, err := c.FetchBody(ctx, place.UID, section, stage)
 		if err != nil {
 			return err
 		}
@@ -660,4 +672,12 @@ func (u *Upstream) FetchSection(ctx context.Context, emailID, section string, w 
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if _, err := stage.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err = io.Copy(w, stage)
+	return err
 }

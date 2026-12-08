@@ -12,7 +12,10 @@
 # Back up GATEWAY_MASTER_KEY: without it every stored mailbox password and OAuth token is lost.
 services:
   gateway:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${GATEWAY_VERSION:-dev}
     restart: unless-stopped
     ports:
       - "${GATEWAY_PORT:-8080}:8080"

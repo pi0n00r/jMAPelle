@@ -153,8 +153,47 @@ func validName(raw json.RawMessage) (string, *SetError) {
 
 var errMailboxRefused = invalidProps("the mail server refused the change", "name")
 
+func requestedSortOrder(raw json.RawMessage) (int, *SetError) {
+	var n int
+	if err := json.Unmarshal(raw, &n); err != nil || n < 0 || int64(n) > 9007199254740991 {
+		return 0, invalidProps("sortOrder must be a nonnegative JMAP Int", "sortOrder")
+	}
+	return n, nil
+}
+
+func (ms *mailboxSetter) setSortOrder(id string, order int) error {
+	_, err := ms.a.idx.Write(func(tx *mailindex.Tx) error {
+		var m model.IndexMailbox
+		if err := tx.DB().Where("id = ?", id).First(&m).Error; err != nil {
+			return err
+		}
+		if m.SortOrder == order && m.SortOrderSet {
+			return nil
+		}
+		m.SortOrder, m.SortOrderSet = order, true
+		return tx.UpdateMailbox(&m, true)
+	})
+	return err
+}
+
+func (ms *mailboxSetter) duplicate(parent, name, excludeID string) (*model.IndexMailbox, error) {
+	var boxes []model.IndexMailbox
+	err := ms.a.idx.DB().Where("parent_id = ? AND id <> ?", parent, excludeID).Find(&boxes).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range boxes {
+		if leafName(&boxes[i]) == name {
+			return &boxes[i], nil
+		}
+	}
+	return nil, nil
+}
+
 func (ms *mailboxSetter) create(ctx context.Context, cid string, props map[string]json.RawMessage) error {
 	var name, parent string
+	var order int
+	orderSet := false
 	var se *SetError
 	for k, raw := range props {
 		switch k {
@@ -166,9 +205,11 @@ func (ms *mailboxSetter) create(ctx context.Context, cid string, props map[strin
 			if string(raw) != "null" {
 				se = invalidProps("roles come from the mail server", "role")
 			}
-		case "isSubscribed", "sortOrder":
-			// The server subscribes new folders and orders them itself; the
-			// created response reports the values it chose.
+		case "isSubscribed":
+			// Subscription changes are not supported by this upstream.
+		case "sortOrder":
+			order, se = requestedSortOrder(raw)
+			orderSet = se == nil
 		default:
 			se = invalidProps("unknown or server-set property", k)
 		}
@@ -179,6 +220,14 @@ func (ms *mailboxSetter) create(ctx context.Context, cid string, props map[strin
 	}
 	if name == "" {
 		ms.resp.notCreated(cid, invalidProps("name is required", "name"))
+		return nil
+	}
+	existing, err := ms.duplicate(parent, name, "")
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		ms.resp.notCreated(cid, &SetError{Type: "alreadyExists", ExistingID: existing.ID})
 		return nil
 	}
 	id, _, err := ms.a.up.CreateMailbox(ctx, parent, name)
@@ -192,6 +241,11 @@ func (ms *mailboxSetter) create(ctx context.Context, cid string, props map[strin
 	}
 	ms.call.CreatedIDs[cid] = id
 	ms.resp.wrote = true
+	if orderSet {
+		if err := ms.setSortOrder(id, order); err != nil {
+			return err
+		}
+	}
 	out := map[string]any{"id": id}
 	if m, err := ms.mailbox(id); err != nil {
 		ms.s.log.Warn("read created mailbox", "account", ms.a.id, "mailbox", id, "err", err)
@@ -221,6 +275,7 @@ func (ms *mailboxSetter) update(ctx context.Context, rawID string, patch map[str
 		return nil
 	}
 	name, parent := leafName(m), m.ParentID
+	order, orderSet := m.SortOrder, false
 	var se *SetError
 	for k, raw := range patch {
 		switch k {
@@ -242,7 +297,8 @@ func (ms *mailboxSetter) update(ctx context.Context, rawID string, patch map[str
 				se = invalidProps("subscriptions cannot be changed through the gateway", "isSubscribed")
 			}
 		case "sortOrder":
-			// Ordered by the server; ignored like on create.
+			order, se = requestedSortOrder(raw)
+			orderSet = se == nil
 		default:
 			se = invalidProps("unknown or server-set property", k)
 		}
@@ -252,6 +308,14 @@ func (ms *mailboxSetter) update(ctx context.Context, rawID string, patch map[str
 		}
 	}
 	if name != leafName(m) || parent != m.ParentID {
+		existing, err := ms.duplicate(parent, name, id)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			ms.resp.notUpdated(rawID, &SetError{Type: "alreadyExists", ExistingID: existing.ID})
+			return nil
+		}
 		if m.Role == "inbox" {
 			ms.resp.notUpdated(rawID, errForbid)
 			return nil
@@ -263,6 +327,11 @@ func (ms *mailboxSetter) update(ctx context.Context, rawID string, patch map[str
 			}
 			ms.resp.notUpdated(rawID, se)
 			return nil
+		}
+	}
+	if orderSet {
+		if err := ms.setSortOrder(id, order); err != nil {
+			return err
 		}
 	}
 	ms.resp.updated(rawID, nil)

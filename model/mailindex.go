@@ -38,6 +38,8 @@ type IndexMailbox struct {
 	NoSelect   bool
 	Subscribed bool
 	SortOrder  int
+	// SortOrderSet preserves an explicit JMAP ordering across upstream LIST syncs.
+	SortOrderSet bool `gorm:"not null;default:false"`
 	// UpstreamID is the OBJECTID MAILBOXID.
 	UpstreamID string `gorm:"size:255;index"`
 	// Hidden rows are folders the engine syncs that are not JMAP mailboxes

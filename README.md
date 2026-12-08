@@ -11,8 +11,8 @@ AI-NOTICE:Network-Service=AGPL Section 13 applies
 jMAPelle is an experimental, self-hosted JMAP mail gateway. It presents
 IMAP-backed mailboxes as JMAP accounts and includes an admin interface for
 account setup, app passwords, and service status. The gateway has not been
-qualified for production use, and this repository does not publish a release
-image.
+qualified for production use. The v2026.12.1 source release is for disposable
+Dovecot and JMAP client evaluation; it does not publish a release image.
 
 ## Implemented and pending
 
@@ -33,7 +33,7 @@ In `web/`, run `npm ci`, `npm run lint`,
 `npm run typecheck`, `npm run i18n:check`, and `npm run build`.
 The root Compose file builds the current checkout locally; it does not pull
 an upstream image. See `docs/guide.md` for the current setup and
-interface guide.
+interface guide, and `docs/RELEASE-v2026.12.1.md` for the evaluation boundary.
 
 ## License and provenance
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 )
@@ -43,6 +44,11 @@ type apiResponse struct {
 func (s *Server) API(w http.ResponseWriter, r *http.Request) {
 	userID, credentialID, ok := s.authenticateCredential(w, r)
 	if !ok {
+		return
+	}
+	mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || mediaType != "application/json" {
+		s.writeProblem(w, r, problemUnsupportedMediaType())
 		return
 	}
 	if !s.reqs.acquire(userID) {
