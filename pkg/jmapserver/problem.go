@@ -73,6 +73,11 @@ func problemNoUpstream(baseURL string) Problem {
 		Detail: "No mailbox is connected to this gateway user yet.", AdminURL: baseURL + "/admin/"}
 }
 
+func problemUnsupportedMediaType() Problem {
+	return Problem{Type: problemBlank, Status: http.StatusUnsupportedMediaType, Code: 41500, Msg: "unsupported_media_type",
+		Detail: "JMAP requests require Content-Type: application/json."}
+}
+
 func problemNotJSON() Problem {
 	return Problem{Type: ProblemNotJSON, Status: http.StatusBadRequest, Code: 40020, Msg: "not_json",
 		Detail: "The request body is not valid JSON."}

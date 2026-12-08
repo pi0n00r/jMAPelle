@@ -157,6 +157,10 @@ func (s *Service) emailImport(ctx context.Context, call *jmapserver.Call) (any, 
 		}
 		raw, _, err := s.readBlob(ctx, call, a, e.BlobID, jmapserver.MaxSizeUpload)
 		if err != nil {
+			if errors.Is(err, jmapserver.ErrBlobNotFound) {
+				resp.notCreated(cid, invalidProps("blobId does not identify an accessible blob", "blobId"))
+				continue
+			}
 			se, ferr := blobFailure(err, "blobId")
 			if ferr != nil {
 				return nil, ferr
@@ -166,6 +170,10 @@ func (s *Service) emailImport(ctx context.Context, call *jmapserver.Call) (any, 
 		}
 		if len(raw) > jmapserver.MaxSizeUpload {
 			resp.notCreated(cid, setErr("tooLarge", ""))
+			continue
+		}
+		if _, err := mail.ReadMessage(bytes.NewReader(raw)); err != nil {
+			resp.notCreated(cid, setErr("invalidEmail", "blob is not an RFC 5322 message"))
 			continue
 		}
 		received := time.Now()
@@ -243,32 +251,62 @@ type createPart struct {
 	Location    *string  `json:"location"`
 }
 
+// createBodyPart is the RFC 8621 bodyStructure creation form. The existing
+// shorthand builder handles the supported leaf types after validation.
+type createBodyPart struct {
+	createPart
+	SubParts []createBodyPart `json:"subParts"`
+}
+
+func (p *createBodyPart) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	allowed := map[string]bool{"partId": true, "blobId": true, "type": true,
+		"charset": true, "name": true, "disposition": true, "cid": true,
+		"language": true, "location": true, "subParts": true}
+	for name := range fields {
+		if !allowed[name] {
+			return fmt.Errorf("unsupported bodyStructure property %q", name)
+		}
+	}
+	type plain createBodyPart
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*p = createBodyPart(decoded)
+	return nil
+}
+
 type createEmail struct {
-	MailboxIDs  map[string]bool      `json:"mailboxIds"`
-	Keywords    map[string]bool      `json:"keywords"`
-	ReceivedAt  *time.Time           `json:"receivedAt"`
-	MessageID   []string             `json:"messageId"`
-	InReplyTo   []string             `json:"inReplyTo"`
-	References  []string             `json:"references"`
-	Sender      []emailAddress       `json:"sender"`
-	From        []emailAddress       `json:"from"`
-	To          []emailAddress       `json:"to"`
-	Cc          []emailAddress       `json:"cc"`
-	Bcc         []emailAddress       `json:"bcc"`
-	ReplyTo     []emailAddress       `json:"replyTo"`
-	Subject     *string              `json:"subject"`
-	SentAt      *time.Time           `json:"sentAt"`
-	TextBody    []createPart         `json:"textBody"`
-	HTMLBody    []createPart         `json:"htmlBody"`
-	Attachments []createPart         `json:"attachments"`
-	BodyValues  map[string]bodyValue `json:"bodyValues"`
-	headers     []headerField
+	BodyStructure *createBodyPart
+	MailboxIDs    map[string]bool      `json:"mailboxIds"`
+	Keywords      map[string]bool      `json:"keywords"`
+	ReceivedAt    *time.Time           `json:"receivedAt"`
+	MessageID     []string             `json:"messageId"`
+	InReplyTo     []string             `json:"inReplyTo"`
+	References    []string             `json:"references"`
+	Sender        []emailAddress       `json:"sender"`
+	From          []emailAddress       `json:"from"`
+	To            []emailAddress       `json:"to"`
+	Cc            []emailAddress       `json:"cc"`
+	Bcc           []emailAddress       `json:"bcc"`
+	ReplyTo       []emailAddress       `json:"replyTo"`
+	Subject       *string              `json:"subject"`
+	SentAt        *time.Time           `json:"sentAt"`
+	TextBody      []createPart         `json:"textBody"`
+	HTMLBody      []createPart         `json:"htmlBody"`
+	Attachments   []createPart         `json:"attachments"`
+	BodyValues    map[string]bodyValue `json:"bodyValues"`
+	headers       []headerField
 }
 
 var createSettable = map[string]bool{"mailboxIds": true, "keywords": true, "receivedAt": true, "messageId": true,
 	"inReplyTo": true, "references": true, "sender": true, "from": true, "to": true, "cc": true, "bcc": true,
 	"replyTo": true, "subject": true, "sentAt": true, "textBody": true, "htmlBody": true, "attachments": true,
-	"bodyValues": true}
+	"bodyValues": true, "bodyStructure": true}
 
 func (s *Service) createEmail(ctx context.Context, call *jmapserver.Call, a *account, resp *setResponse, cid string,
 	props map[string]json.RawMessage) error {
@@ -293,9 +331,6 @@ func (s *Service) createEmail(ctx context.Context, call *jmapserver.Call, a *acc
 			}
 			e.headers = append(e.headers, headerField{name: name, value: v})
 			continue
-		case k == "bodyStructure":
-			resp.notCreated(cid, invalidProps("use textBody, htmlBody and attachments", k))
-			return nil
 		default:
 			resp.notCreated(cid, invalidProps("unknown or server-set property", k))
 			return nil
@@ -313,6 +348,9 @@ func (s *Service) createEmail(ctx context.Context, call *jmapserver.Call, a *acc
 	mbox, more, se := targetMailboxes(a, e.MailboxIDs, resolve)
 	if se == nil {
 		se = checkKeywords(e.Keywords)
+	}
+	if se == nil {
+		se = e.validateBodyStructure()
 	}
 	if se == nil {
 		se = e.checkHeaderValues()
@@ -334,6 +372,102 @@ func (s *Service) createEmail(ctx context.Context, call *jmapserver.Call, a *acc
 		received = *e.ReceivedAt
 	}
 	return s.store(ctx, call, a, resp, cid, mbox, more, raw, keywordList(e.Keywords), received)
+}
+
+// validateBodyStructure rejects unsupported MIME shapes before an upstream write.
+func (e *createEmail) validateBodyStructure() *SetError {
+	if e.BodyStructure == nil {
+		return nil
+	}
+	if len(e.TextBody) != 0 || len(e.HTMLBody) != 0 || len(e.Attachments) != 0 {
+		return invalidProps("bodyStructure cannot be combined with shorthand body fields", "bodyStructure")
+	}
+	seen := map[string]bool{}
+	var visit func(createBodyPart, int) *SetError
+	visit = func(p createBodyPart, depth int) *SetError {
+		if depth > 16 {
+			return invalidProps("bodyStructure is too deep", "bodyStructure")
+		}
+		typ := strings.ToLower(p.Type)
+		if typ == "" || strings.ContainsAny(typ, "\r\n\x00;") {
+			return invalidProps("invalid MIME type", "bodyStructure")
+		}
+		mediaType, _, err := mime.ParseMediaType(typ)
+		if err != nil || mediaType != typ {
+			return invalidProps("invalid MIME type", "bodyStructure")
+		}
+		if strings.HasPrefix(typ, "multipart/") {
+			if len(p.SubParts) == 0 || p.PartID != nil || p.BlobID != nil ||
+				p.Name != nil || p.Charset != nil || p.Disposition != nil ||
+				p.CID != nil || len(p.Language) != 0 || p.Location != nil {
+				return invalidProps("unsupported multipart bodyStructure", "bodyStructure")
+			}
+			for _, child := range p.SubParts {
+				if se := visit(child, depth+1); se != nil {
+					return se
+				}
+			}
+			return nil
+		}
+		if len(p.SubParts) != 0 || len(p.Language) != 0 || p.Location != nil {
+			return invalidProps("unsupported leaf bodyStructure", "bodyStructure")
+		}
+		for _, value := range []*string{p.Name, p.Disposition, p.CID} {
+			if value != nil && strings.ContainsAny(*value, "\r\n\x00") {
+				return invalidProps("invalid bodyStructure header", "bodyStructure")
+			}
+		}
+		if p.PartID != nil {
+			if *p.PartID == "" || seen[*p.PartID] {
+				return invalidProps("duplicate or empty partId", "bodyStructure")
+			}
+			seen[*p.PartID] = true
+		}
+		if typ == "text/plain" || typ == "text/html" {
+			if p.PartID == nil || p.BlobID != nil || p.Name != nil ||
+				p.Disposition != nil || p.CID != nil ||
+				p.Charset != nil && !strings.EqualFold(*p.Charset, "utf-8") {
+				return invalidProps("unsupported text bodyStructure", "bodyStructure")
+			}
+			if _, ok := e.BodyValues[*p.PartID]; !ok {
+				return invalidProps("missing bodyValue", "bodyValues")
+			}
+		} else if p.BlobID == nil || p.PartID != nil || *p.BlobID == "" || p.Charset != nil {
+			return invalidProps("attachment needs a blobId and type", "bodyStructure")
+		}
+		return nil
+	}
+	return visit(*e.BodyStructure, 0)
+}
+
+func (s *Service) buildStructuredBody(ctx context.Context, call *jmapserver.Call, a *account,
+	e *createEmail, p createBodyPart, total *int64) (*mimeNode, *SetError, error) {
+	typ := strings.ToLower(p.Type)
+	if strings.HasPrefix(typ, "multipart/") {
+		n := &mimeNode{multipart: strings.TrimPrefix(typ, "multipart/")}
+		for _, child := range p.SubParts {
+			built, se, err := s.buildStructuredBody(ctx, call, a, e, child, total)
+			if se != nil || err != nil {
+				return nil, se, err
+			}
+			n.children = append(n.children, built)
+		}
+		return n, nil, nil
+	}
+	if typ == "text/plain" || typ == "text/html" {
+		n, se := e.textPart([]createPart{p.createPart}, typ)
+		return n, se, nil
+	}
+	data, uploadType, err := s.readBlob(ctx, call, a, *p.BlobID, jmapserver.MaxSizeUpload)
+	if err != nil {
+		se, ferr := blobFailure(err, "bodyStructure")
+		return nil, se, ferr
+	}
+	*total += int64(len(data))
+	if *total > jmapserver.MaxSizeUpload {
+		return nil, setErr("tooLarge", "the attachments exceed maxSizeAttachmentsPerEmail"), nil
+	}
+	return attachmentNode(p.createPart, data, uploadType), nil, nil
 }
 
 // checkHeaderValues rejects values that would break out of their header field.
@@ -405,6 +539,18 @@ func (s *Service) buildMessage(ctx context.Context, call *jmapserver.Call, a *ac
 		fmt.Fprintf(&head, "%s:%s\r\n", h.name, strings.TrimRight(h.value, "\r\n"))
 	}
 	hdr("MIME-Version", "1.0")
+
+	if e.BodyStructure != nil {
+		var total int64
+		body, se, err := s.buildStructuredBody(ctx, call, a, e, *e.BodyStructure, &total)
+		if se != nil || err != nil {
+			return nil, se, err
+		}
+		var out bytes.Buffer
+		out.Write(head.Bytes())
+		body.write(&out)
+		return out.Bytes(), nil, nil
+	}
 
 	text, se := e.textPart(e.TextBody, "text/plain")
 	if se != nil {

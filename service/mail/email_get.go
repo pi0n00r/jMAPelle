@@ -78,11 +78,12 @@ func parseProps(req *[]string, known, defaults []string, always string) (*propSe
 
 // getter builds Email objects for one Email/get.
 type getter struct {
-	s      *Service
-	a      *account
-	props  *propSet
-	bprops *propSet
-	args   *emailGetArgs
+	s            *Service
+	a            *account
+	props        *propSet
+	bprops       *propSet
+	args         *emailGetArgs
+	parsedSource string
 }
 
 func (g *getter) needsBody() bool {
@@ -361,6 +362,9 @@ func (g *getter) partObject(ctx context.Context, m *message, pt *part) (map[stri
 	put("blobId", func() any {
 		if !leaf {
 			return nil
+		}
+		if g.parsedSource != "" {
+			return parsedPartBlobID(g.parsedSource, pt.partID)
 		}
 		return blobIDPart(m.row.ID, pt.partID)
 	})

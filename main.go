@@ -22,7 +22,7 @@ import (
 	"github.com/pi0n00r/jmapelle/initapp"
 )
 
-// version is injected at build time with -ldflags "-X main.version=2026.12.0".
+// version is injected at build time with -ldflags "-X main.version=2026.12.1".
 var version = "dev"
 
 func main() {

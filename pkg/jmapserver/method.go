@@ -59,6 +59,9 @@ func (c *Call) Decode(v any) error {
 // Account returns the account named by the call, checking that the user has it
 // and that it supports the method's capability.
 func (c *Call) Account(accountID string) (*Account, error) {
+	if accountID == "" {
+		return nil, InvalidArguments("accountId is required")
+	}
 	a, ok := c.session.Accounts[accountID]
 	if !ok {
 		return nil, ErrAccountNotFound

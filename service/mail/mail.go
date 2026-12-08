@@ -87,9 +87,12 @@ func (s *Service) Register(srv *jmapserver.Server) {
 	reg("Email/queryChanges", queryChanges)
 	reg("Email/set", s.emailSet)
 	reg("Email/import", s.emailImport)
+	reg("Email/parse", s.emailParse)
+	reg("Email/copy", s.emailCopy)
 	reg("SearchSnippet/get", s.snippetGet)
 	srv.RegisterBlobSource(blobPrefixMessage, blobSource{s})
 	srv.RegisterBlobSource(blobPrefixPart, blobSource{s})
+	srv.RegisterBlobSource(blobPrefixParsedPart, parsedPartSource{s})
 }
 
 // account is one call's view of an upstream account.

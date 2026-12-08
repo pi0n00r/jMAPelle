@@ -120,7 +120,7 @@ func (s *Service) snippetGet(ctx context.Context, call *jmapserver.Call) (any, e
 		return nil, err
 	}
 	list := []map[string]any{}
-	notFound := []string{}
+	var notFound []string
 	for _, id := range args.EmailIDs {
 		m := msgs[id]
 		if m == nil {
