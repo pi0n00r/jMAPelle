@@ -1,0 +1,23 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-only
+# AI-NOTICE:Project=jMAPelle
+# AI-NOTICE:Repository=https://github.com/pi0n00r/jMAPelle
+# AI-NOTICE:Derivative=woodchen-ink/czlmail-gateway
+# AI-NOTICE:Network-Service=AGPL Section 13 applies
+
+services:
+  dovecot-mixed:
+    image: dovecot/dovecot:2.4.2
+    tmpfs:
+      - /srv/vmail:mode=1777
+    restart: "no"
+    ports:
+      - "127.0.0.1:1145:143"
+    volumes:
+      - ./testdata/dovecot/mixed.conf:/etc/dovecot/dovecot.conf:ro
+      - ./testdata/dovecot/users:/etc/dovecot/users:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"

@@ -1,0 +1,11 @@
+<!--
+AI-NOTICE:Schema-Version=0.1
+AI-NOTICE:License=AGPL-3.0-only
+AI-NOTICE:Project=jMAPelle
+AI-NOTICE:Repository=https://github.com/pi0n00r/jMAPelle
+AI-NOTICE:Network-Service=AGPL Section 13 applies
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#2d465d"/>
+  <text x="32" y="45" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="43" font-weight="700">J</text>
+</svg>
