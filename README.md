@@ -13,6 +13,8 @@ IMAP-backed mailboxes as JMAP accounts and includes an admin interface for
 account setup, app passwords, and service status. The gateway has not been
 qualified for production use. The v2026.12.1 source release is for disposable
 Dovecot and JMAP client evaluation; it does not publish a release image.
+The [current qualification checkpoint](docs/QUALIFICATION-STATUS-2026-12-09.md)
+parks operational JMAP MUA use pending source-side recovery proof.
 
 ## Implemented and pending
 
