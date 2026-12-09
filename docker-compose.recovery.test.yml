@@ -1,0 +1,27 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-only
+# AI-NOTICE:Project=jMAPelle
+# AI-NOTICE:Repository=https://github.com/pi0n00r/jMAPelle
+# AI-NOTICE:Network-Service=AGPL Section 13 applies
+#
+# Disposable, disk-backed recovery fixture. Never connect operational mailboxes.
+name: jmapelle-recovery-poc
+services:
+  dovecot:
+    image: dovecot/dovecot@sha256:3fe299453447826694a42f7bb04b8ea12bc36bbc353fac154df05a0e7d6eaf48
+    restart: "no"
+    cpus: 0.5
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1::143"
+    volumes:
+      - recovery-vmail:/srv/vmail
+      - ./testdata/dovecot/mixed.conf:/etc/dovecot/dovecot.conf:ro
+      - ./testdata/dovecot/users:/etc/dovecot/users:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+volumes:
+  recovery-vmail: {}
