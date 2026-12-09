@@ -19,7 +19,7 @@ func TestOrphanMatcherRequiresUnambiguousIdentity(t *testing.T) {
 		orphans                  []mailindex.Orphan
 	}{
 		{
-			name: "same mailbox unique EMAILID", key: "oid:content", mailbox: "inbox", want: "first",
+			name: "same mailbox EMAILID is still content only", key: "oid:content", mailbox: "inbox",
 			orphans: []mailindex.Orphan{{ID: "first", UpstreamID: "oid:content", From: "inbox"}},
 		},
 		{
@@ -35,8 +35,16 @@ func TestOrphanMatcherRequiresUnambiguousIdentity(t *testing.T) {
 			orphans: []mailindex.Orphan{{ID: "first", UpstreamID: "guid:content", From: "inbox"}},
 		},
 		{
+			name: "XGUID is not same mailbox occurrence proof", key: "guid:content", mailbox: "inbox",
+			orphans: []mailindex.Orphan{{ID: "first", UpstreamID: "guid:content", From: "inbox"}},
+		},
+		{
 			name: "provider object ID can follow Gmail label", key: "gm:12345", mailbox: "archive", want: "first",
 			orphans: []mailindex.Orphan{{ID: "first", UpstreamID: "gm:12345", From: "inbox"}},
+		},
+		{
+			name: "duplicate provider key is ambiguous", key: "gm:12345", mailbox: "archive",
+			orphans: []mailindex.Orphan{{ID: "first", UpstreamID: "gm:12345", From: "inbox"}, {ID: "second", UpstreamID: "gm:12345", From: "archive"}},
 		},
 		{
 			name: "two identical content identities are ambiguous", key: "oid:content", mailbox: "inbox",
@@ -46,7 +54,7 @@ func TestOrphanMatcherRequiresUnambiguousIdentity(t *testing.T) {
 			},
 		},
 		{
-			name: "same mailbox candidate with duplicate elsewhere", key: "oid:content", mailbox: "inbox", want: "first",
+			name: "same mailbox candidate with duplicate elsewhere", key: "oid:content", mailbox: "inbox",
 			orphans: []mailindex.Orphan{
 				{ID: "first", UpstreamID: "oid:content", From: "inbox"},
 				{ID: "second", UpstreamID: "oid:content", From: "archive"},
@@ -59,12 +67,12 @@ func TestOrphanMatcherRequiresUnambiguousIdentity(t *testing.T) {
 			for _, o := range tc.orphans {
 				m.add(o)
 			}
-			got, ok := m.take(tc.key, tc.mailbox)
+			got, ok := m.take(tc.key)
 			if ok != (tc.want != "") || (ok && got.ID != tc.want) {
 				t.Fatalf("take(%q, %q) = (%q, %t), want %q", tc.key, tc.mailbox, got.ID, ok, tc.want)
 			}
 			if ok {
-				if again, matched := m.take(tc.key, tc.mailbox); matched {
+				if again, matched := m.take(tc.key); matched {
 					t.Fatalf("orphan reused: %+v", again)
 				}
 			}
