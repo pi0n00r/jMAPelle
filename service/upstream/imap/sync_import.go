@@ -17,10 +17,10 @@ import (
 	"github.com/pi0n00r/jmapelle/service/mailindex"
 )
 
-// orphanMatcher reuses an ID only when the upstream provides unambiguous
-// continuity. RFC 8474 EMAILID identifies content, not a physical IMAP copy;
-// Message-ID, size, and INTERNALDATE are weaker still. Cross-mailbox reuse is
-// reserved for Gmail's provider object ID. Gateway-owned moves use COPYUID.
+// orphanMatcher reuses an ID only for a provider occurrence identity. RFC 8474
+// EMAILID identifies content, not a mutable IMAP occurrence, even within one
+// mailbox: an old message can be expunged and an identical independent copy can
+// arrive before this observer syncs. Gateway-owned moves use COPYUID.
 type orphanMatcher struct {
 	byKey map[string][]mailindex.Orphan
 	known map[string]bool
@@ -63,16 +63,16 @@ func (m *orphanMatcher) refresh(tx *mailindex.Tx) error {
 	return nil
 }
 
-// take requires one and only one eligible orphan. An ambiguous identity must
-// surface as JMAP destroy/create rather than silently joining two messages.
-func (m *orphanMatcher) take(key, mailboxID string) (mailindex.Orphan, bool) {
-	if key == "" {
+// take requires one and only one orphan with an occurrence-scoped provider key.
+// Content-scoped keys cannot establish continuity even in the same mailbox.
+func (m *orphanMatcher) take(key string) (mailindex.Orphan, bool) {
+	if !strings.HasPrefix(key, "gm:") {
 		return mailindex.Orphan{}, false
 	}
 	var candidate mailindex.Orphan
 	count := 0
 	for _, o := range m.byKey[key] {
-		if m.used[o.ID] || (o.From != mailboxID && !strings.HasPrefix(key, "gm:")) {
+		if m.used[o.ID] {
 			continue
 		}
 		candidate = o
@@ -293,7 +293,7 @@ func (r *round) place(tx *mailindex.Tx, lr *labelRows, d *folderDelta, f *fetche
 	key := r.u.stableKey(m)
 	e, refs := toEmail(m, key, r.u.threadKey(m))
 	e.Preview = f.preview
-	if o, ok := r.matcher.take(key, d.mbox.ID); ok {
+	if o, ok := r.matcher.take(key); ok {
 		if err := tx.Attach(o, d.mbox.ID, m.UID, m.ModSeq); err != nil {
 			return err
 		}

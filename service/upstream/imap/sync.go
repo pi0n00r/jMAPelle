@@ -106,9 +106,10 @@ func (r *round) run(ctx context.Context) error {
 	if err := r.examine(ctx, candidates, hinted, false); err != nil {
 		return err
 	}
-	// A message that appeared or vanished here may have moved from or to a folder
-	// this round did not look at. Check the others by STATUS before importing, so
-	// the move is matched (same id) instead of showing up as a new message.
+	// A message that appeared or vanished here may affect a folder this round
+	// did not look at. Check the others by STATUS before importing so the change
+	// history includes both sides. Plain IMAP does not prove external move
+	// continuity from matching content identifiers.
 	if r.anyChanged() {
 		if err := r.sweep(ctx); err != nil {
 			return err

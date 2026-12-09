@@ -68,9 +68,10 @@ func TestObjectIDAndCondStore(t *testing.T) {
 		t.Fatalf("flag changes %+v", ch)
 	}
 
-	// UIDVALIDITY reset with the same messages: EMAILID re-pairs them, clients see
-	// nothing but the one message deleted at the same time (whose orphan makes the
-	// round sweep the other folders before destroying it).
+	// A plain IMAP observer cannot prove occurrence continuity across a
+	// UIDVALIDITY reset from EMAILID alone. A new ID is safer than assigning
+	// the former ID to an independent identical copy; this still does not
+	// qualify the reset path for an authoritative JMAP deployment.
 	st = h.state(mailindex.TypeEmail)
 	id2 := h.emailIn(gmailtest.Inbox, goUID(g.UID(gmailtest.Inbox, m2)))
 	g.Delete(m2)
@@ -78,11 +79,12 @@ func TestObjectIDAndCondStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.sync(upstream.SyncRequest{Mailboxes: []string{gmailtest.Inbox}})
-	if got := h.emailIn(gmailtest.Inbox, goUID(g.UID(gmailtest.Inbox, m1))); got != id1 {
-		t.Fatalf("id after UIDVALIDITY reset %s, want %s", got, id1)
+	resetID := h.emailIn(gmailtest.Inbox, goUID(g.UID(gmailtest.Inbox, m1)))
+	if resetID == id1 {
+		t.Fatalf("EMAILID alone preserved %s across UIDVALIDITY reset", id1)
 	}
 	// (m2's All Mail copy is destroyed too, and m1's All Mail copy may update: the sweep reads it.)
-	if ch := h.changes(mailindex.TypeEmail, st); !slices.Contains(ch.Destroyed, id2) || len(ch.Created) != 0 || slices.Contains(ch.Updated, id1) || slices.Contains(ch.Destroyed, id1) {
+	if ch := h.changes(mailindex.TypeEmail, st); !slices.Contains(ch.Destroyed, id2) || !slices.Contains(ch.Destroyed, id1) || !slices.Contains(ch.Created, resetID) {
 		t.Fatalf("reset changes %+v", ch)
 	}
 
@@ -92,10 +94,10 @@ func TestObjectIDAndCondStore(t *testing.T) {
 	g.SetLabels(m1, []string{"Work"}, []string{gmailtest.LabelInbox})
 	h.sync(upstream.SyncRequest{Mailboxes: []string{gmailtest.Inbox}})
 	workID := h.emailIn("Work", goUID(g.UID("Work", m1)))
-	if workID == id1 {
+	if workID == resetID {
 		t.Fatal("cross-folder EMAILID was treated as move proof")
 	}
-	if ch := h.changes(mailindex.TypeEmail, st); !slices.Contains(ch.Created, workID) || !slices.Contains(ch.Destroyed, id1) {
+	if ch := h.changes(mailindex.TypeEmail, st); !slices.Contains(ch.Created, workID) || !slices.Contains(ch.Destroyed, resetID) {
 		t.Fatalf("move changes %+v", ch)
 	}
 
