@@ -52,6 +52,9 @@ func TestDeltaFolderKeepsImmutableIDOnEveryPage(t *testing.T) {
 			if r.URL.Path != "/v1.0/me/mailFolders/inbox/messages/delta" {
 				t.Errorf("first path %s", r.URL.Path)
 			}
+			if r.URL.Query().Get("$select") != "id,parentFolderId,changeKey" || r.URL.Query().Get("$top") != "50" {
+				t.Errorf("delta projection/page limit %s", r.URL.RawQuery)
+			}
 			fmt.Fprintf(w, `{"value":[{"id":"immutable-1","parentFolderId":"inbox"}],"@odata.nextLink":%q}`, server.URL+"/v1.0/me/mailFolders/inbox/messages/delta?$skiptoken=next")
 		case 2:
 			if r.URL.Query().Get("$skiptoken") != "next" {
@@ -129,6 +132,25 @@ func TestMoveUnknownEffectIsNeverReportedAsSuccess(t *testing.T) {
 				t.Fatalf("move=%+v err=%v want uncertain=%t", moved, err, tc.uncertain)
 			}
 		})
+	}
+}
+
+func TestMoveTokenFailureIsDefinitelyNotDispatched(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL+"/v1.0", server.Client(), func(context.Context) (string, error) {
+		return "", errors.New("refresh refused")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := client.MoveMessage(context.Background(), "old", "archive")
+	if moved != nil || !errors.Is(err, ErrNotDispatched) || errors.Is(err, ErrUncertain) || calls.Load() != 0 {
+		t.Fatalf("move=%+v err=%v HTTP calls=%d", moved, err, calls.Load())
 	}
 }
 

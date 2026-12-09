@@ -32,7 +32,12 @@ const (
 // before deciding whether another write is safe.
 var ErrUncertain = errors.New("graph write outcome uncertain")
 
-// TokenSource returns the current delegated or application access token.
+// ErrNotDispatched means a request failed before the HTTP transport was invoked.
+// The caller may report a definite non-effect without reconciling Graph.
+var ErrNotDispatched = errors.New("graph request not dispatched")
+
+// TokenSource returns a delegated user access token. This client uses /me;
+// application tokens require an explicit user route and are not supported here.
 type TokenSource func(context.Context) (string, error)
 
 // Client talks only to one Graph API origin. It never follows redirects or
@@ -83,14 +88,14 @@ func (c *Client) validateLink(raw string) error {
 func (c *Client) request(ctx context.Context, method, target string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", ErrNotDispatched, err)
 	}
 	token, err := c.token(ctx)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", ErrNotDispatched, err)
 	}
 	if token == "" {
-		return 0, nil, errors.New("graph: empty access token")
+		return 0, nil, fmt.Errorf("%w: empty access token", ErrNotDispatched)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Prefer", immutableID)
@@ -138,7 +143,10 @@ func (c *Client) DeltaFolder(ctx context.Context, folderID, continuation string)
 	if folderID == "" {
 		return nil, errors.New("graph: missing folder ID")
 	}
-	target := c.endpoint("/me/mailFolders/" + url.PathEscape(folderID) + "/messages/delta")
+	query := url.Values{}
+	query.Set("$select", "id,parentFolderId,changeKey")
+	query.Set("$top", "50")
+	target := c.endpoint("/me/mailFolders/" + url.PathEscape(folderID) + "/messages/delta?" + query.Encode())
 	if continuation != "" {
 		if err := c.validateLink(continuation); err != nil {
 			return nil, err
@@ -188,6 +196,9 @@ func (c *Client) MoveMessage(ctx context.Context, messageID, destinationID strin
 	target := c.endpoint("/me/messages/" + url.PathEscape(messageID) + "/move")
 	status, data, err := c.request(ctx, http.MethodPost, target, body)
 	if err != nil {
+		if errors.Is(err, ErrNotDispatched) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %v", ErrUncertain, err)
 	}
 	if status >= 500 || status == http.StatusTooManyRequests {
