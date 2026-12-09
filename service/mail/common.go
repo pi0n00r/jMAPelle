@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/pi0n00r/jmapelle/pkg/jmapserver"
 	"github.com/pi0n00r/jmapelle/service/mailindex"
@@ -98,10 +99,27 @@ func toChangesResponse(accountID string, ch *mailindex.Changes) changesResponse 
 		Created: ch.Created, Updated: ch.Updated, Destroyed: ch.Destroyed}
 }
 
-// checkIDs enforces maxObjectsInGet on an explicit id list.
+// checkIDs enforces the RFC 8620 Id syntax and maxObjectsInGet. A leading
+// hash is permitted for a reference to an object created earlier in the request.
 func checkIDs(ids *[]string) error {
-	if ids != nil && len(*ids) > jmapserver.MaxObjectsInGet {
+	if ids == nil {
+		return nil
+	}
+	if len(*ids) > jmapserver.MaxObjectsInGet {
 		return jmapserver.ErrRequestTooLarge
+	}
+	for _, id := range *ids {
+		value := strings.TrimPrefix(id, "#")
+		if len(value) == 0 || len(value) > 255 {
+			return jmapserver.InvalidArguments("ids contains an invalid Id")
+		}
+		for i := 0; i < len(value); i++ {
+			c := value[i]
+			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' ||
+				c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return jmapserver.InvalidArguments("ids contains an invalid Id")
+			}
+		}
 	}
 	return nil
 }
